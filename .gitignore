@@ -41,3 +41,4 @@ dist/
 training/data/
 training/runs/
 training/weights/
+temp_*/
