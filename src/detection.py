@@ -225,6 +225,29 @@ def round_face_part(poly, cls: str, n: int = 24) -> list:
     return [[float(v[0]), float(v[1])] for v in (c + a * np.cos(t) + b * np.sin(t) for t in np.linspace(0.0, np.pi, n + 1))]
 
 
+class CombinedDetector:
+    """Several detectors as one: every frame goes through each of them and the detections are put together. For a model
+    trained here (one class, "censor") next to the standard NudeNet model (genitalia classes, faces). Nothing is merged
+    or dropped across models - the same region found by two models gives two boxes, which the renderer covers as one shape."""
+
+    def __init__(self, detectors: Sequence):
+        self.detectors = list(detectors)
+        if not self.detectors:
+            raise ValueError("no detectors to combine")
+        first = self.detectors[0]
+        self.provider = first.provider
+        self.device_note = "; ".join(n for n in (getattr(d, "device_note", "") for d in self.detectors) if n)
+        self.landmarks = getattr(first, "landmarks", None)
+        self.face_mode = getattr(first, "face_mode", "off")
+        self.classes = [c for d in self.detectors for c in d.classes]
+
+    def detect(self, bgr: np.ndarray) -> List[Det]:
+        out: List[Det] = []
+        for d in self.detectors:
+            out.extend(d.detect(bgr))
+        return out
+
+
 class FaceLandmarks:
     """Eye positions of the faces in a frame, from the YuNet face detector that OpenCV runs (cv2.FaceDetectorYN). Local file,
     no network. detect() returns [(x1, y1, x2, y2, (rx, ry), (lx, ly), score, (nose_x, nose_y))] in frame pixels."""

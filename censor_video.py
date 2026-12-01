@@ -75,6 +75,10 @@ def build_parser() -> argparse.ArgumentParser:
                         "(eye line from the face landmark model when --face-model exists, else rough proportions of the face box)")
     g.add_argument("--face-model", default=os.path.join(app_root(), "models", "face_detection_yunet_2023mar.onnx"),
                    help="YuNet face landmark model (onnx) for --face below_eyes / above_eyes; skipped when the file is missing")
+    g.add_argument("--extra-model", action="append", default=[],
+                   help="another detector model (onnx) run on every frame in addition to the main one, e.g. a model trained "
+                        "with training/train.py next to the standard NudeNet model (repeatable). Its class list and input size "
+                        "come from <model>.labels.json; without that file it is treated as a NudeNet model of --nudenet-res")
     g.add_argument("--nudenet-model", help="path to a different NudeNet onnx (e.g. 640m)")
     g.add_argument("--nudenet-res", type=int, default=320, help="inference resolution of that model")
     g.add_argument("--nudenet-device", choices=["auto", "cuda", "cpu"], default="auto",
@@ -153,6 +157,8 @@ def main(argv=None) -> int:
         encoder=a.encoder, crf=a.crf, preset=a.preset, keep_audio=not a.no_audio, deep_verify=a.deep_verify,
         allow_vfr=a.allow_vfr, allow_hdr=a.allow_hdr, allow_points_mismatch=a.allow_points_mismatch, skip_disk_check=a.skip_disk_check, faststart=a.faststart, resume=a.resume,
         extra={"keep_temp": a.keep_temp, "nudenet": not a.no_nudenet, "det_classes": a.det_classes, "face_mode": a.face,
+               **({"extra_models": [file_signature(p) if os.path.isfile(p) else "" for p in a.extra_model]}
+                  if a.extra_model and not a.no_nudenet else {}),
                # only present when switched on: a job made before the option existed must stay resumable
                **({"auto_track": True, "auto_track_score": a.auto_track_score} if a.auto_track and not a.no_nudenet else {}),
                "face_model_sig": file_signature(a.face_model) if a.face not in ("off", "full") and os.path.isfile(a.face_model) else "",
@@ -206,6 +212,17 @@ def main(argv=None) -> int:
                     emit({"event": "warning", "text": "face landmark model is missing: the eye line is only estimated from the face box"})
                 else:
                     logging.info("faces: %s, eye line from the landmark model", a.face)
+            if a.extra_model:
+                from src.detection import CombinedDetector
+                extras = []
+                for path in a.extra_model:
+                    if not os.path.isfile(path):
+                        raise FileNotFoundError(f"extra detector model not found: {path}")
+                    e = NudenetDetector(a.det_threshold, model_path=path, resolution=a.nudenet_res, tiles=a.nudenet_tiles,
+                                        device=a.nudenet_device)
+                    logging.info("extra detector %s classes=%s input %d px", os.path.basename(path), e.classes, e.resolution)
+                    extras.append(e)
+                detector = CombinedDetector([detector] + extras)
             cfg.extra["nudenet_provider"] = detector.provider          # recorded with the job, not part of the settings hash
             logging.info("NudeNet %s classes=%s threshold=%.2f running on %s", nudenet_version(), detector.classes, a.det_threshold,
                          "the GPU (CUDA)" if detector.provider == "CUDAExecutionProvider" else "the CPU")

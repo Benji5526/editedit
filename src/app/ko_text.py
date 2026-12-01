@@ -33,7 +33,7 @@ EVENT_TEXT = {
 }
 
 CLASS_TEXT = {"MALE_GENITALIA_EXPOSED": "남성 성기", "FEMALE_GENITALIA_EXPOSED": "여성 성기", "FACE_FEMALE": "얼굴 (여성)",
-              "FACE_MALE": "얼굴 (남성)", "FACE_BELOW_EYES": "얼굴 눈 아래", "FACE_ABOVE_EYES": "얼굴 눈 위"}
+              "FACE_MALE": "얼굴 (남성)", "censor": "가릴 곳 (학습한 모델)", "FACE_BELOW_EYES": "얼굴 눈 아래", "FACE_ABOVE_EYES": "얼굴 눈 위"}
 
 ACTION_TEXT = {
     "logged": "기록만 함", "flagged": "검수 표시", "flagged_only": "검수 표시만 (가리지 않음)",

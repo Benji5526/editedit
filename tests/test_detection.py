@@ -194,3 +194,21 @@ def test_a_model_trained_here_brings_its_own_labels(tmp_path):
     assert isinstance(det.detect(np.zeros((180, 320, 3), np.uint8)), list)
     with pytest.raises(ValueError):
         NudenetDetector(0.25, model_path=m, face_mode="below_eyes")
+
+
+def test_combined_detector_puts_the_detections_of_all_models_together():
+    from src.detection import CombinedDetector
+
+    class One:
+        provider, device_note, landmarks, face_mode = "CPUExecutionProvider", "", None, "off"
+
+        def __init__(self, cls, note=""):
+            self.classes, self.device_note = [cls], note
+
+        def detect(self, bgr):
+            return [d(cls=self.classes[0])]
+    c = CombinedDetector([One("A"), One("censor", "second model on the CPU")])
+    assert c.classes == ["A", "censor"] and c.provider == "CPUExecutionProvider" and c.device_note == "second model on the CPU"
+    assert [x.cls for x in c.detect(np.zeros((10, 10, 3), np.uint8))] == ["A", "censor"]
+    with pytest.raises(ValueError):
+        CombinedDetector([])

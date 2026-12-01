@@ -230,6 +230,13 @@ class ProcessDialog(QDialog):
         self.nres.setCurrentIndex(max(0, self.nres.findData(st.nudenet_res if st.nudenet_model else 320)))
         self.nres.setToolTip("고른 모델이 학습된 입력 크기입니다 (640m 모델은 640). 모델 파일을 고르지 않으면 320으로 고정됩니다.")
         form.addRow("  탐지 모델 입력 크기", self.nres)
+        self.xmodel = QLineEdit(st.extra_model)
+        self.xmodel.setPlaceholderText("비워 두면 사용 안 함")
+        self.xmodel.setToolTip("위의 탐지 모델과 함께 프레임마다 추가로 돌릴 모델입니다. 직접 학습한 모델(training 폴더에서 만든 "
+                               "model.onnx)을 표준 모델과 같이 쓸 때 여기에 넣습니다. 그러면 얼굴 옵션과 성기 탐지는 표준 모델이, "
+                               "학습한 대상은 이 모델이 찾고, 두 결과를 모두 가립니다. 같은 폴더에 같은 이름의 .labels.json 파일이 "
+                               "있어야 합니다. 모델을 하나 더 돌리는 만큼 느려집니다.")
+        form.addRow("  추가 탐지 모델 (.onnx)", path_row(self.xmodel, self._browse_xmodel))
         self.nmodel.textChanged.connect(lambda t: self.nres.setEnabled(bool(t.strip())))
         self.nres.setEnabled(bool(st.nudenet_model))
         self.ndev = combo((("자동 (그래픽카드를 쓸 수 있으면 그래픽카드, 아니면 CPU)", "auto"),
@@ -354,6 +361,11 @@ class ProcessDialog(QDialog):
         if p:
             self.ckpt.setText(p)
 
+    def _browse_xmodel(self):
+        p, _ = QFileDialog.getOpenFileName(self, "추가 탐지 모델 고르기", os.path.join(PROJECT_ROOT, "models"), "ONNX 모델 파일 (*.onnx)")
+        if p:
+            self.xmodel.setText(p)
+
     def _browse_nmodel(self):
         p, _ = QFileDialog.getOpenFileName(self, "탐지 모델 파일 (NudeNet) 고르기", os.path.join(PROJECT_ROOT, "models"), "ONNX 모델 파일 (*.onnx)")
         if p:
@@ -368,7 +380,7 @@ class ProcessDialog(QDialog):
         return ProcessSettings(
             sam2_checkpoint=self.ckpt.text().strip(), output=self.out.text().strip(), chunk_size=self.chunk.value(),
             analysis_width=int(self.aw.currentData()), use_nudenet=self.nude.isChecked(), detect_every=self.every.value(),
-            det_threshold=round(self.thr.value(), 3), nudenet_tiles=self.tiles.value(), nudenet_model=self.nmodel.text().strip(),
+            det_threshold=round(self.thr.value(), 3), nudenet_tiles=self.tiles.value(), nudenet_model=self.nmodel.text().strip(), extra_model=self.xmodel.text().strip(),
             nudenet_res=int(self.nres.currentData()) if self.nmodel.text().strip() else 320, nudenet_device=self.ndev.currentData(),
             auto_track=self.auto_track.isChecked(), det_male=self.det_male.isChecked(), det_female=self.det_female.isChecked(), face_mode=self.face.currentData(),
             fail_closed=self.fc.isChecked(), fail_closed_mode=self.fcm.currentData(),
@@ -408,6 +420,11 @@ def validate_settings(st: ProcessSettings, video_path: str, needs_sam2: bool) ->
     if st.use_nudenet:
         if st.nudenet_model and not os.path.isfile(st.nudenet_model):
             probs.append("탐지 모델 파일을 찾을 수 없습니다. 칸을 비워 기본 모델을 쓰거나, 실제로 있는 .onnx 파일을 선택하세요.")
+        if st.extra_model and not os.path.isfile(st.extra_model):
+            probs.append("추가 탐지 모델 파일을 찾을 수 없습니다. 칸을 비우거나, 실제로 있는 .onnx 파일을 선택하세요.")
+        elif st.extra_model and not os.path.isfile(os.path.splitext(st.extra_model)[0] + ".labels.json"):
+            probs.append("추가 탐지 모델 옆에 같은 이름의 .labels.json 파일이 없습니다. 학습 결과 폴더의 model.labels.json을 "
+                         "모델과 같은 이름으로 같은 폴더에 두세요.")
         if not st.nudenet_model and st.nudenet_res != 320:
             probs.append("기본 탐지 모델은 입력 크기 320 px에서만 동작합니다. 다른 크기를 쓰려면 탐지 모델 파일을 선택하세요.")
         if not (1 <= st.nudenet_tiles <= 4):

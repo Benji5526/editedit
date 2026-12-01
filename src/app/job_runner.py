@@ -52,6 +52,7 @@ class ProcessSettings:
     nudenet_tiles: int = 1      # N x N grid of overlapping crops scanned in addition to the whole frame (finds smaller regions, slower)
     nudenet_model: str = ""     # empty = the 320 px model bundled with NudeNet; otherwise the path of another NudeNet onnx (e.g. 640m)
     nudenet_res: int = 320      # input resolution of nudenet_model
+    extra_model: str = ""       # a second detector model run next to the main one (e.g. one trained with training/train.py)
     nudenet_device: str = "auto"   # auto = GPU when it works, else CPU; cuda = GPU or fail; cpu
     det_male: bool = True       # what the detector looks for: exposed male / female genitalia, faces
     det_female: bool = True
@@ -107,6 +108,8 @@ def build_args(video: str, points_path: Optional[str], st: ProcessSettings, canc
             a += ["--face", st.face_mode]
         if st.nudenet_model:
             a += ["--nudenet-model", st.nudenet_model, "--nudenet-res", str(st.nudenet_res)]
+        if st.extra_model:
+            a += ["--extra-model", st.extra_model]
     if st.fail_closed:
         a += ["--fail-closed", "--fail-closed-mode", st.fail_closed_mode]
     if not st.keep_audio:

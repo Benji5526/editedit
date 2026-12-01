@@ -146,3 +146,18 @@ def test_targets_become_detector_classes_and_face_mode():
     assert a[a.index("--face") + 1] == "below_eyes" and "FACE_FEMALE" in a and "MALE_GENITALIA_EXPOSED" not in a
     a = build_args("v.mp4", None, ProcessSettings(output="o.mp4", det_male=False, det_female=False), "c.flag")
     assert "--no-nudenet" in a and "--det-classes" not in a               # nothing ticked = detector off
+
+
+def test_extra_model_is_passed_on_and_checked(tmp_path):
+    from src.app.process_dialog import validate_settings
+    m = tmp_path / "mine.onnx"
+    st = ProcessSettings(output=str(tmp_path / "o.mp4"), extra_model=str(m))
+    a = build_args("v.mp4", None, st, "c.flag")
+    assert a[a.index("--extra-model") + 1] == str(m)
+    assert "--extra-model" not in build_args("v.mp4", None, ProcessSettings(output="o.mp4"), "c.flag")
+    v = str(tmp_path / "v.mp4")
+    assert any("추가 탐지 모델 파일을 찾을 수 없습니다" in p for p in validate_settings(st, v, False))
+    m.write_bytes(b"x")
+    assert any(".labels.json" in p for p in validate_settings(st, v, False))
+    (tmp_path / "mine.labels.json").write_text('{"labels": ["censor"], "resolution": 640}', encoding="utf-8")
+    assert validate_settings(st, v, False) == []
