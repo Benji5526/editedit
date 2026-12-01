@@ -56,6 +56,35 @@ def is_excluded(items: Sequence[dict], frame: int, box, cls: Optional[str] = Non
     return False
 
 
+def apply_to_chunk(items: Sequence[dict], s: int, packed, filled, fc_regions, fc_reason, shape, sx: float, sy: float,
+                   auto_base: int = 1000, lost_reason: str = "detection_lost"):
+    """Leave out what was marked "not a target" in one chunk: detections, conservative regions that came from a lost
+    detection, and the masks of objects that were started from a detection (ids >= auto_base). Boxes and masks are in
+    analysis pixels (scale sx, sy from full resolution), exclusions in full-resolution pixels. Returns the three lists."""
+    if not items:
+        return packed, filled, fc_regions
+    import numpy as np
+
+    def full(b):
+        return (b[0] / sx, b[1] / sy, b[2] / sx, b[3] / sy)
+    if any(int(oid) >= auto_base for oid in packed):
+        packed = dict(packed)
+        for oid in [o for o in packed if int(o) >= auto_base]:
+            seq = list(packed[oid])
+            for i, pm in enumerate(seq):
+                if pm is None:
+                    continue
+                m = np.unpackbits(np.asarray(pm))[: shape[0] * shape[1]].reshape(shape)
+                ys, xs = np.nonzero(m)
+                if len(xs) and is_excluded(items, s + i, full((xs.min(), ys.min(), xs.max() + 1, ys.max() + 1))):
+                    seq[i] = None
+            packed[oid] = seq
+    filled = [[d for d in ds if not is_excluded(items, s + i, full(d.box), d.cls)] for i, ds in enumerate(filled)]
+    fc_regions = [[r for r in rs if fc_reason[i] != lost_reason or not is_excluded(items, s + i, full(r))]
+                  for i, rs in enumerate(fc_regions)]
+    return packed, filled, fc_regions
+
+
 def _iou(a, b) -> float:
     iw, ih = min(a[2], b[2]) - max(a[0], b[0]), min(a[3], b[3]) - max(a[1], b[1])
     if iw <= 0 or ih <= 0:

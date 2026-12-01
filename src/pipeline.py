@@ -32,7 +32,8 @@ from .mask_cache import CACHE_VERSION, cache_path, load_chunk_cache, save_chunk_
 from .system_guard import disk_check, keep_awake
 from .detection import Det, fill_detections, EXACT_CLASSES, FACE_CLASSES, round_face_part
 from .detection import iou as det_iou
-from .exclusions import is_excluded
+from .exclusions import apply_to_chunk, is_excluded
+from .coverage import chunk_coverage, summarize
 from .mosaic import merge_overlapping
 from .mosaic import (STYLES, apply_layers, apply_mosaic, boxes_to_mask, dilate_mask, expand_box, mask_bbox,
                      temporal_union, upscale_mask)
@@ -693,13 +694,15 @@ class Pipeline:
                          timing={"analysis_s": 0.0, "detect_s": 0.0, "track_s": 0.0, "qc_s": 0.0, "from_mask_cache": True},
                          a_events=meta["events"])
 
-    def _save_state(self, ci: int, chunk_events: List[dict], snapshot: Optional[dict], chunk_dets: List[dict]):
+    def _save_state(self, ci: int, chunk_events: List[dict], snapshot: Optional[dict], chunk_dets: List[dict],
+                    coverage: Optional[dict] = None):
         if snapshot is not None:          # None: re-rendered from the mask cache, the tracking state on disk is still the right one
             st = {"monitor": snapshot["monitor"], "objstate": snapshot["objstate"], "det_carry": snapshot["det_carry"], "det_records_tail": [],
                   "auto_tracks": snapshot.get("auto_tracks", {})}
             _atomic_json(os.path.join(self.job_dir, f"state_{ci:05d}.json"), st)
             np.savez(os.path.join(self.job_dir, f"state_{ci:05d}.npz"), **{f"m{k}": v for k, v in snapshot["last_good"].items()})
-        _atomic_json(os.path.join(self.job_dir, f"qc_{ci:05d}.json"), {"events": chunk_events, "detections": chunk_dets})
+        _atomic_json(os.path.join(self.job_dir, f"qc_{ci:05d}.json"),
+                     {"events": chunk_events, "detections": chunk_dets, **({"coverage": coverage} if coverage else {})})
 
     def _load_state(self, ci: int):
         with open(os.path.join(self.job_dir, f"state_{ci:05d}.json"), encoding="utf-8") as f:
@@ -998,23 +1001,8 @@ class Pipeline:
                      int(round(st.get("pad_px", cfg.mask_pad_px) * self.sx)))
                for oid, st in self.obj_styles.items()}
         fc_run: Dict[str, int] = {}
-        excl = (cfg.extra or {}).get("det_exclusions") or []
-        if excl and any(oid >= AUTO_BASE for oid in packed):     # an excluded detection: its auto-tracked mask goes too
-            packed = dict(packed)
-            for oid in [o for o in packed if o >= AUTO_BASE]:
-                seq = list(packed[oid])
-                for i, pm in enumerate(seq):
-                    if pm is not None:
-                        bb = mask_bbox(unpack_mask(pm, shape))
-                        if bb is not None and is_excluded(excl, s + i, (bb[0] / self.sx, bb[1] / self.sy, bb[2] / self.sx, bb[3] / self.sy)):
-                            seq[i] = None
-                packed[oid] = seq
-        if excl:                                  # detections the user marked "not a target" (boxes are in analysis pixels here)
-            def full(b):
-                return (b[0] / self.sx, b[1] / self.sy, b[2] / self.sx, b[3] / self.sy)
-            filled = [[d for d in ds if not is_excluded(excl, s + i, full(d.box), d.cls)] for i, ds in enumerate(filled)]
-            fc_regions = [[r for r in rs if fc_reason[i] != qc.DET_LOST or not is_excluded(excl, s + i, full(r))]
-                          for i, rs in enumerate(fc_regions)]
+        packed, filled, fc_regions = self._apply_exclusions(s, packed, filled, fc_regions, fc_reason)
+        coverage = chunk_coverage(s, n, packed, filled, fc_regions, fc_full, shape)
         try:
             for i in range(n):
                 if i % 4 == 0:
@@ -1091,9 +1079,35 @@ class Pipeline:
         chunk_events = [asdict(ev) for ev in qlog.events]
         if rj.snapshot is not None:
             save_chunk_cache(self.job_dir, rj, shape)       # before the state: a chunk only counts as analysed with its cache on disk
-        self._save_state(ci, chunk_events, rj.snapshot, rj.chunk_dets)
+        self._save_state(ci, chunk_events, rj.snapshot, rj.chunk_dets, coverage)
         del packed, filled
         return chunk_events, render_s
+
+    def _apply_exclusions(self, s: int, packed, filled, fc_regions, fc_reason):
+        """Leave out what the user marked "not a target" (see exclusions.apply_to_chunk)."""
+        return apply_to_chunk((self.cfg.extra or {}).get("det_exclusions") or [], s, packed, filled, fc_regions, fc_reason,
+                              self.shape, self.sx, self.sy, AUTO_BASE, qc.DET_LOST)
+
+    def _coverage_chunks(self, n_chunks: int) -> List[dict]:
+        """Per-chunk coverage data for the summary: from the chunk's qc file, or - for chunks rendered before that existed -
+        recomputed from the mask cache when it is still there."""
+        out = []
+        for ci in range(n_chunks):
+            try:
+                with open(os.path.join(self.job_dir, f"qc_{ci:05d}.json"), encoding="utf-8") as f:
+                    cov = json.load(f).get("coverage")
+                if cov is None:
+                    c = load_chunk_cache(self.job_dir, ci)
+                    meta = c["meta"]
+                    s0, n0 = meta["start"], meta["end"] - meta["start"]
+                    packed, filled, fcr = self._apply_exclusions(
+                        s0, c["packed"], [[Det(**d) for d in ds] for ds in meta["filled"]],
+                        [[tuple(r) for r in rs] for rs in meta["fc_regions"]], meta["fc_reason"])
+                    cov = chunk_coverage(s0, n0, packed, filled, fcr, meta["fc_full"], tuple(meta["shape"]))
+                out.append(cov)
+            except (OSError, ValueError, KeyError):
+                continue                          # no data for this chunk: the summary reports the frames as unknown
+        return out
 
     def _plan_carry(self, oid: int, s: int, qlog: qc.QCLog):
         """Decide how to re-seed an object at the chunk boundary (see tracking.py docstring).
@@ -1171,6 +1185,14 @@ class Pipeline:
             w.writerow(["frame", "timestamp", "class", "score", "x1", "y1", "x2", "y2", "filled_by_temporal_hold"])
             for d in self.det_records:
                 w.writerow([d["frame"], d["timestamp"], d["class"], d["score"], *d["box"], d["filled"]])
+        coverage_json = os.path.join(cfg.log_dir, f"{self.stem}_coverage.json")
+        try:
+            cov = summarize(self._coverage_chunks(len(chunks)), total, info.fps, AUTO_BASE)
+            cov.update(fingerprint=info.fingerprint, run_id=self.run_id, created=time.strftime("%F %T"))
+            _atomic_json(coverage_json, cov)
+        except Exception:  # noqa: BLE001  (a summary must never cost the result)
+            log.exception("could not write the coverage summary")
+            coverage_json = None
         if problems:
             _atomic_json(status_path, {"status": "failed", "reason": "output verification failed", "problems": problems,
                                        "partial_file": partial, "time": time.strftime("%F %T")})
@@ -1184,6 +1206,7 @@ class Pipeline:
         status = "completed_with_review_required" if (errors or warns) else "completed_no_flags"
         _atomic_json(status_path, {"status": status, "output": os.path.abspath(out_final), "review_log": os.path.abspath(review_json),
                                    "error_events": errors, "warn_events": warns, "frames": total,
+                                   "coverage_summary": os.path.abspath(coverage_json) if coverage_json else None,
                                    "seconds": round(time.time() - t_start, 1), "summary": qlog.summary(),
                                    "note": "no flags does not prove nothing was missed; spot-check the output"})
         log.info("DONE %s status=%s errors=%d warns=%d", out_final, status, errors, warns)

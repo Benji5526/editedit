@@ -87,3 +87,38 @@ def test_excluded_detection_takes_its_tracked_mask_along_on_a_render_only_rerun(
     c = frames(again.output)
     assert not covered(c, src, 30) and not covered(c, src, 47)           # excluded range: neither box nor tracked mask
     assert covered(c, src, 65) and covered(c, src, 107)                  # outside the range: still covered
+
+
+def test_coverage_summary_tells_what_the_tracker_added(video, tmp_path):
+    plain = cfg_for(tmp_path, video, "plain.mp4", False)
+    assert Pipeline(plain, ColorTracker((180, 320)), Flicker()).run() == 0
+    a = json.load(open(os.path.join(plain.log_dir, "synthetic_coverage.json"), encoding="utf-8"))
+    assert a["frames"] == 160 and a["frames_without_data"] == 0 and a["objects"] == {}
+    assert a["mosaic"]["frames"] == 9 and a["sources"]["frames_where_the_detector_saw_something"] == 9      # every 10th frame only
+    assert a["mosaic"]["gaps"] == 8 and a["detections"]["FAKE"]["seen"]["first_frame"] == 20
+    text = open(os.path.join(plain.log_dir, "synthetic_coverage.json"), encoding="utf-8").read()
+    assert "synthetic" not in text and str(tmp_path) not in text                 # no file names or paths, only the fingerprint
+
+    auto = cfg_for(tmp_path, video, "auto.mp4", True)
+    assert Pipeline(auto, ColorTracker((180, 320)), Flicker()).run() in (0, 2)
+    b = json.load(open(os.path.join(auto.log_dir, "synthetic_coverage.json"), encoding="utf-8"))
+    o = b["objects"][str(AUTO_BASE)]
+    assert o["started_from"] == "detection" and o["first_frame"] == 20 and o["frames"] > 100
+    assert b["mosaic"]["frames"] > 100 and b["sources"]["frames_covered_by_a_tracked_mask_only"] > 90
+    assert b["mosaic"]["gaps"] <= 2                                              # only the stretch where the square is hidden
+    st = json.load(open(os.path.join(auto.log_dir, "synthetic_status.json"), encoding="utf-8"))
+    assert st["coverage_summary"].endswith("synthetic_coverage.json")
+
+
+def test_summary_from_a_kept_job_folder_matches_the_one_written_by_the_job(video, tmp_path):
+    from src.coverage import job_coverage
+    auto = cfg_for(tmp_path, video, "auto.mp4", True)
+    assert Pipeline(auto, ColorTracker((180, 320)), Flicker()).run() in (0, 2)
+    written = json.load(open(os.path.join(auto.log_dir, "synthetic_coverage.json"), encoding="utf-8"))
+    job_dir = glob.glob(os.path.join(auto.work_dir, "*"))[0]
+    again = job_coverage(job_dir)
+    for key in ("frames", "mosaic", "sources", "objects", "detections"):
+        assert again[key] == written[key], key
+    ex = [{"frame_start": 20, "frame_end": 60, "box": [0, 100, 640, 260]}]           # with an exclusion: fewer covered frames
+    less = job_coverage(job_dir, ex)
+    assert less["mosaic"]["frames"] < written["mosaic"]["frames"] and less["mosaic"]["first_frame"] > 60
