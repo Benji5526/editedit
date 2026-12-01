@@ -16,6 +16,8 @@ from PySide6.QtWidgets import (QSlider, QCheckBox, QComboBox, QDialog, QDialogBu
 from src.mosaic import apply_mosaic, recommended_block
 from src.video_io import nvenc_available, read_frame_at
 
+from src.paths import data_dir
+
 from .job_runner import PROJECT_ROOT, ProcessSettings
 
 LAST_SETTINGS_PATH = os.path.join(PROJECT_ROOT, "config", "last_settings.json")
@@ -28,7 +30,7 @@ def find_default_checkpoint() -> str:
 
 def default_output(video_path: str) -> str:
     stem = os.path.splitext(os.path.basename(video_path))[0]
-    return os.path.join(PROJECT_ROOT, "output", f"{stem}_censored.mp4")
+    return data_dir("output", f"{stem}_censored.mp4")
 
 
 def load_last_settings() -> ProcessSettings:
@@ -189,6 +191,15 @@ class ProcessDialog(QDialog):
         self.fluid.setToolTip("체액을 찾아 주는 탐지 모델이 아직 없습니다. 지금은 메인 화면에서 그 부분을 새 대상으로 클릭하거나 "
                               "브러시로 칠하면 추적해서 가립니다. 자동으로 찾으려면 직접 표시한 자료로 탐지 모델을 학습해야 합니다.")
         form.addRow("", self.fluid)
+        self.auto_track = QCheckBox("찾은 곳을 추적으로 이어 가기 (SAM 2, 느려지지만 깜빡임과 끊김이 줄어듦)")
+        self.auto_track.setChecked(st.auto_track)
+        self.auto_track.setToolTip("자동 탐지는 프레임마다 따로 판단해서 잡았다 놓쳤다 합니다. 이 옵션을 켜면 탐지된 곳을 추적 AI(SAM 2)가 "
+                                   "이어받아 윤곽을 따라가므로, 탐지가 잠깐 끊겨도 계속 가려집니다. 추적 모델 파일이 필요하고 처리 시간이 "
+                                   "늘어납니다. 탐지가 잘못 잡은 것(예: 손)도 계속 따라가므로, 그런 곳은 '대상 아님 표시'로 빼야 합니다. "
+                                   "얼굴은 추적하지 않습니다.")
+        form.addRow(self.auto_track)
+        self.auto_track.toggled.connect(lambda on: self.ckpt.setEnabled(self.needs_sam2 or on))
+        self.ckpt.setEnabled(needs_sam2 or st.auto_track)
         self.every = QSpinBox()
         self.every.setRange(1, 60)
         self.every.setValue(st.detect_every)
@@ -359,7 +370,7 @@ class ProcessDialog(QDialog):
             analysis_width=int(self.aw.currentData()), use_nudenet=self.nude.isChecked(), detect_every=self.every.value(),
             det_threshold=round(self.thr.value(), 3), nudenet_tiles=self.tiles.value(), nudenet_model=self.nmodel.text().strip(),
             nudenet_res=int(self.nres.currentData()) if self.nmodel.text().strip() else 320, nudenet_device=self.ndev.currentData(),
-            det_male=self.det_male.isChecked(), det_female=self.det_female.isChecked(), face_mode=self.face.currentData(),
+            auto_track=self.auto_track.isChecked(), det_male=self.det_male.isChecked(), det_female=self.det_female.isChecked(), face_mode=self.face.currentData(),
             fail_closed=self.fc.isChecked(), fail_closed_mode=self.fcm.currentData(),
             block=self.block.value(), block_auto=self.block_auto.isChecked(), mosaic_style=self.style.currentData(), det_shape=self.shape.currentData(), mask_pad_px=float(self.pad.value()), keep_audio=self.audio.isChecked(),
             max_frames=self.test_n.value() or None, resume=self.resume.isChecked(), encoder=self.enc.currentData(),
@@ -379,7 +390,7 @@ class ProcessDialog(QDialog):
 
 def validate_settings(st: ProcessSettings, video_path: str, needs_sam2: bool) -> list:
     probs = []
-    if needs_sam2 and not os.path.isfile(st.sam2_checkpoint):
+    if (needs_sam2 or (st.use_nudenet and st.auto_track)) and not os.path.isfile(st.sam2_checkpoint):
         probs.append("추적 모델 파일(SAM 2)을 찾을 수 없습니다. models 폴더에 내려받은 뒤(models/README.md 참고) 선택하세요.")
     if not st.output:
         probs.append("결과 영상을 저장할 위치를 정하세요.")

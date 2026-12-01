@@ -18,7 +18,7 @@ from typing import List, Optional
 from PySide6.QtCore import QObject, QProcess, QProcessEnvironment, QTimer, Signal
 
 PROGRESS_PREFIX = "@@PROGRESS "
-from src.paths import app_root, worker_command
+from src.paths import app_root, worker_command, data_dir
 
 PROJECT_ROOT = app_root()          # project folder, or the folder of the exe when packaged (models/, logs/, temp/, output/ live there)
 CREATE_NO_WINDOW = 0x08000000
@@ -56,6 +56,7 @@ class ProcessSettings:
     det_male: bool = True       # what the detector looks for: exposed male / female genitalia, faces
     det_female: bool = True
     face_mode: str = "off"      # off | full (whole face) | below_eyes | above_eyes
+    auto_track: bool = False    # detections start SAM 2 objects (needs the SAM 2 model file; slower, fewer gaps)
     det_shape: str = "ellipse"  # outline of the mosaic on detected regions: box | ellipse
     exclusions: str = ""        # file with detections marked "not a target" (set by the main window per video, not remembered)
     fail_closed: bool = True
@@ -98,6 +99,8 @@ def build_args(video: str, points_path: Optional[str], st: ProcessSettings, canc
     else:
         a += ["--nudenet-tiles", str(st.nudenet_tiles), "--nudenet-device", st.nudenet_device]
         a += ["--det-classes", *classes]
+        if st.auto_track:
+            a += ["--auto-track"] + ([] if points_path else ["--sam2-checkpoint", st.sam2_checkpoint])
         if st.exclusions and os.path.isfile(st.exclusions):
             a += ["--exclusions", st.exclusions]
         if st.face_mode != "off":
@@ -128,7 +131,7 @@ def build_args(video: str, points_path: Optional[str], st: ProcessSettings, canc
 def job_dir_for_video(work_dir: str, video_path: str, fingerprint: str) -> str:
     """Same location the pipeline uses for a video's intermediate chunks (src.pipeline.job_dir_for)."""
     stem = os.path.splitext(os.path.basename(video_path))[0]
-    return os.path.join(work_dir or os.path.join(PROJECT_ROOT, "temp"), f"{stem}_{fingerprint[:10]}")
+    return os.path.join(work_dir or data_dir("temp"), f"{stem}_{fingerprint[:10]}")
 
 
 def overall_fraction(ev: dict) -> Optional[float]:

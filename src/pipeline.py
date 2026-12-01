@@ -30,7 +30,8 @@ from . import quality_control as qc
 from .job_manager import JobDB, db_path_for
 from .mask_cache import CACHE_VERSION, cache_path, load_chunk_cache, save_chunk_cache  # noqa: F401  (re-exported)
 from .system_guard import disk_check, keep_awake
-from .detection import Det, fill_detections, EXACT_CLASSES, round_face_part
+from .detection import Det, fill_detections, EXACT_CLASSES, FACE_CLASSES, round_face_part
+from .detection import iou as det_iou
 from .exclusions import is_excluded
 from .mosaic import merge_overlapping
 from .mosaic import (STYLES, apply_layers, apply_mosaic, boxes_to_mask, dilate_mask, expand_box, mask_bbox,
@@ -42,6 +43,9 @@ from .video_io import (FrameReader, PrefetchReader, SegmentWriter, VideoError, V
 
 CODE_VERSION = "2"
 PROMPT_NO_MASK = "prompt_produced_no_mask"
+AUTO_BASE = 1000                     # object ids from here on were started from detections (--auto-track), not clicked
+AUTO_REFRESH = 30                    # re-anchor an auto object on a confident detection at most every N frames
+AUTO_MAX_OBJECTS = 6                 # SAM 2 time and memory grow with every object
 DET_ERROR = "detector_error"
 
 log = logging.getLogger("censor")
@@ -444,6 +448,9 @@ class Pipeline:
             raise JobFailed("nothing to do: no points and NudeNet disabled")
         self.prompts = prompts
         self.obj_ids = sorted(prompts)
+        # detections seed and re-anchor SAM 2 objects: {oid: {cls, box, frame}} (box / frame of the last detection of that object)
+        self.auto = bool((cfg.extra or {}).get("auto_track")) and self.tracker is not None and self.detector is not None
+        self.auto_tracks: Dict[int, dict] = {}
         # per-object mosaic settings: render-only (they are part of render_hash, not of the clicks' signatures)
         self.obj_styles: ObjectStyles = {k: v for k, v in (load_object_styles(cfg.points) if cfg.points else {}).items() if k in prompts}
         if self.obj_styles:
@@ -675,7 +682,8 @@ class Pipeline:
         if (meta["start"], meta["end"]) != (s, e) or tuple(meta["shape"]) != tuple(self.shape):
             raise JobFailed(f"mask cache of chunk {ci} does not match this job (frames {meta['start']}-{meta['end']}, "
                             f"shape {meta['shape']}). Re-run without --resume.")
-        packed = {oid: c["packed"].get(oid, [None] * n) for oid in self.obj_ids}     # objects clicked later have no masks here
+        packed = {oid: c["packed"].get(oid, [None] * n)                          # objects clicked later have no masks here;
+                  for oid in sorted(set(self.obj_ids) | {int(k) for k in c["packed"]})}   # auto objects exist only in the cache
         with self._prog_lock:
             self._prog["a"] = max(self._prog["a"], float(e))
         return RenderJob(ci=ci, s=s, e=e, n=n, qlog=qc.QCLog.from_events(copy.deepcopy(meta["events"]), self.info.timestamp_of),
@@ -687,7 +695,8 @@ class Pipeline:
 
     def _save_state(self, ci: int, chunk_events: List[dict], snapshot: Optional[dict], chunk_dets: List[dict]):
         if snapshot is not None:          # None: re-rendered from the mask cache, the tracking state on disk is still the right one
-            st = {"monitor": snapshot["monitor"], "objstate": snapshot["objstate"], "det_carry": snapshot["det_carry"], "det_records_tail": []}
+            st = {"monitor": snapshot["monitor"], "objstate": snapshot["objstate"], "det_carry": snapshot["det_carry"], "det_records_tail": [],
+                  "auto_tracks": snapshot.get("auto_tracks", {})}
             _atomic_json(os.path.join(self.job_dir, f"state_{ci:05d}.json"), st)
             np.savez(os.path.join(self.job_dir, f"state_{ci:05d}.npz"), **{f"m{k}": v for k, v in snapshot["last_good"].items()})
         _atomic_json(os.path.join(self.job_dir, f"qc_{ci:05d}.json"), {"events": chunk_events, "detections": chunk_dets})
@@ -698,6 +707,8 @@ class Pipeline:
         self.monitor.load_state(st["monitor"])
         self.objstate = {int(k): v for k, v in st["objstate"].items()}
         self.det_carry = st["det_carry"]
+        self.auto_tracks = {int(k): v for k, v in st.get("auto_tracks", {}).items()}
+        self.obj_ids = sorted(set(self.obj_ids) | set(self.auto_tracks))
         z = np.load(os.path.join(self.job_dir, f"state_{ci:05d}.npz"))
         self.last_good = {int(k[1:]): z[k] for k in z.files}
         for i in range(ci + 1):
@@ -723,6 +734,11 @@ class Pipeline:
         seeds = []                              # (oid, kind, last_good_frame, mask)
         for oid in self.obj_ids:
             st = self.objstate.setdefault(oid, {"known": False, "retired": False})
+            tr = self.auto_tracks.get(oid)
+            if tr is not None and st["known"] and not st["retired"] and s - tr["frame"] > cfg.max_stale_frames:
+                # the detector has not confirmed this auto object for a long time: what SAM 2 still follows may be something else
+                self.monitor.mark_abandoned(s, oid, qlog, f"no detection of this auto-tracked object for {cfg.max_stale_frames} frames")
+                st["retired"] = True
             if has_overlap and st["known"] and not st["retired"]:
                 seeds.append(self._plan_carry(oid, s, qlog))
         seeds = [x for x in seeds if x is not None]
@@ -788,7 +804,7 @@ class Pipeline:
         for oid in self.obj_ids:
             st = self.objstate[oid]
             drawn = self.mask_prompts.get(oid, {})
-            for k in sorted(set(prompts[oid]) | set(drawn)):
+            for k in sorted(set(prompts.get(oid, {})) | set(drawn)):
                 if s <= k < e:
                     if k in drawn:                         # a drawn mask replaces this object's clicks on the same frame
                         m = drawn[k]
@@ -800,6 +816,8 @@ class Pipeline:
                         inits.append(Init(oid, L + k - s, [(x * self.sx, y * self.sy) for x, y in pts], list(labs), source="points"))
                     started_here.setdefault(oid, L + k - s)
                     st.update(known=True, retired=False)
+        if self.auto:
+            self._auto_inits(raw_dets, s, L, inits, started_here)
         self._tick("track", 0, n, ci, s)
         model_error: Optional[str] = None
         masks: Dict[int, Dict[int, np.ndarray]] = {}
@@ -844,7 +862,7 @@ class Pipeline:
                 m = unpack_mask(pm, shape) if pm is not None else None
                 v = self.monitor.observe(f, oid, m, qlog)
                 if v.status == "not_started":
-                    if li == started_here.get(oid) and (f in self.prompts[oid] or f in self.mask_prompts.get(oid, {})):
+                    if li == started_here.get(oid) and (f in self.prompts.get(oid, {}) or f in self.mask_prompts.get(oid, {})):
                         qlog.add(f, PROMPT_NO_MASK, "error", oid, "SAM 2 returned an empty mask for the clicked prompt",
                                  action="flagged_no_region_known")
                     continue
@@ -907,7 +925,59 @@ class Pipeline:
     def _snapshot_state(self) -> dict:
         """Copy of the tracking state to checkpoint with a chunk (the live state moves on while that chunk is still being rendered)."""
         return {"monitor": copy.deepcopy(self.monitor.state_dict()), "objstate": copy.deepcopy({str(k): v for k, v in self.objstate.items()}),
-                "det_carry": copy.deepcopy(self.det_carry), "last_good": dict(self.last_good)}
+                "det_carry": copy.deepcopy(self.det_carry), "last_good": dict(self.last_good),
+                "auto_tracks": copy.deepcopy({str(k): v for k, v in self.auto_tracks.items()})}
+
+    def _auto_inits(self, raw_dets, s: int, L: int, inits: List[Init], started_here: Dict[int, int]):
+        """Detections start SAM 2 objects and keep them anchored (--auto-track).
+
+        Every confident detection that belongs to no auto object yet becomes one (box prompt on that frame). A detection that
+        belongs to one (same class, overlaps the place where that object was last detected) re-anchors it: at once when the
+        object is not being tracked in this chunk (new, lost at the boundary, abandoned), else at most every AUTO_REFRESH
+        frames. Between detections SAM 2 follows the object by itself, which is the point: the detector flickers, the tracker
+        does not. Parts of faces are not tracked (their region is defined by the eye line, not by an outline)."""
+        seed_score = float((self.cfg.extra or {}).get("auto_track_score", 0.4))
+        last_anchor = dict(started_here)
+        for i, dets in enumerate(raw_dets):
+            if not dets:
+                continue
+            f = s + i
+            taken = set()
+            for d in sorted(dets, key=lambda d: -d.score):
+                if d.cls in EXACT_CLASSES or d.cls in FACE_CLASSES or d.filled:
+                    continue
+                cx, cy = (d.x1 + d.x2) / 2, (d.y1 + d.y2) / 2
+                best, best_v = None, -9.0
+                for oid, tr in self.auto_tracks.items():
+                    if oid in taken or tr["cls"] != d.cls or f - tr["frame"] > self.cfg.max_stale_frames:
+                        continue
+                    b = tr["box"]
+                    # near the place where that object was last detected: within 1.5 box sizes (it moves between detections,
+                    # and the detector may skip many frames). Closer = better.
+                    reach = 1.5 * max(b[2] - b[0], b[3] - b[1])
+                    dist = float(np.hypot(cx - (b[0] + b[2]) / 2, cy - (b[1] + b[3]) / 2))
+                    v = det_iou(b, d.box) + (1.0 - dist / reach if dist <= reach else -1.0)
+                    if dist <= reach and v > best_v:
+                        best, best_v = oid, v
+                if best is None:
+                    active = sum(1 for o in self.auto_tracks if not self.objstate[o]["retired"])
+                    if d.score < seed_score or active >= AUTO_MAX_OBJECTS:
+                        continue
+                    best = max([AUTO_BASE - 1] + list(self.auto_tracks)) + 1
+                    self.auto_tracks[best] = {"cls": d.cls, "box": list(d.box), "frame": f}
+                    self.obj_ids.append(best)
+                    self.objstate[best] = {"known": False, "retired": False}
+                taken.add(best)
+                self.auto_tracks[best].update(box=[float(v) for v in d.box], frame=f)
+                st = self.objstate[best]
+                tracked = best in last_anchor and not st["retired"] and st["known"]
+                if not tracked or (d.score >= seed_score and L + i - last_anchor[best] >= AUTO_REFRESH):
+                    inits.append(Init(best, L + i, box=(float(d.x1), float(d.y1), float(d.x2), float(d.y2)), source="detection"))
+                    started_here.setdefault(best, L + i)
+                    if st["retired"] or not st["known"]:
+                        started_here[best] = L + i
+                    last_anchor[best] = L + i
+                    st.update(known=True, retired=False)
 
     def _render_chunk(self, rj: RenderJob, f_reader) -> tuple:
         """Stage 2 (render thread): mosaic on full-resolution frames, encode the segment, verify it, checkpoint. Touches no live state."""
@@ -929,6 +999,16 @@ class Pipeline:
                for oid, st in self.obj_styles.items()}
         fc_run: Dict[str, int] = {}
         excl = (cfg.extra or {}).get("det_exclusions") or []
+        if excl and any(oid >= AUTO_BASE for oid in packed):     # an excluded detection: its auto-tracked mask goes too
+            packed = dict(packed)
+            for oid in [o for o in packed if o >= AUTO_BASE]:
+                seq = list(packed[oid])
+                for i, pm in enumerate(seq):
+                    if pm is not None:
+                        bb = mask_bbox(unpack_mask(pm, shape))
+                        if bb is not None and is_excluded(excl, s + i, (bb[0] / self.sx, bb[1] / self.sy, bb[2] / self.sx, bb[3] / self.sy)):
+                            seq[i] = None
+                packed[oid] = seq
         if excl:                                  # detections the user marked "not a target" (boxes are in analysis pixels here)
             def full(b):
                 return (b[0] / self.sx, b[1] / self.sy, b[2] / self.sx, b[3] / self.sy)
@@ -948,7 +1028,7 @@ class Pipeline:
                     m_an = np.ones(shape, dtype=bool)
                 else:
                     m_an = np.zeros(shape, dtype=bool)
-                    for oid in self.obj_ids:
+                    for oid in packed:
                         if any(p is not None for p in packed[oid]):
                             lo, hi = max(0, i - cfg.temporal_radius), min(n, i + cfg.temporal_radius + 1)
                             m_obj = m_an if oid not in own else np.zeros(shape, dtype=bool)
@@ -1037,6 +1117,13 @@ class Pipeline:
                      f"through the hidden frames - it may or may not find the object again",
                      action="rerun_from_last_good_frame")
             return (oid, "lost", lgf, mask)
+        if oid >= AUTO_BASE:
+            # an object started from a detection: nobody has to re-click it. The next detection of it re-anchors it, and without
+            # one it is given up after max_stale_frames. Not an error - there is simply nothing to follow at the moment.
+            qlog.add(s, qc.CHUNK_RESUME_FAILED, "info", oid,
+                     f"auto-tracked object lost for {age} frames at the boundary; waiting for the detector to find it again",
+                     action="object_not_tracked_in_chunk")
+            return (oid, "unseeded", lgf, mask)
         qlog.add(s, qc.CHUNK_RESUME_FAILED, "error", oid,
                  f"object lost for {age} frames at the boundary (> --stale-prefix-frames {cfg.stale_prefix_frames}); not re-seeded. "
                  f"It stays flagged as lost; re-click it on a later frame with pick_points.py",

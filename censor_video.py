@@ -12,7 +12,7 @@ import sys
 import threading
 
 from src.job_manager import file_signature
-from src.paths import app_root
+from src.paths import app_root, data_dir
 from src.pipeline import Config, Pipeline, plan_reprocess
 
 
@@ -22,14 +22,15 @@ def build_parser() -> argparse.ArgumentParser:
                     "then mosaic them in a long video using chunked streaming. Flags are heuristics; "
                     "always review the log. Exit code: 0 ok, 2 finished with error-level review events, 1 failed, 3 cancelled (resumable).")
     p.add_argument("input", help="input video")
-    p.add_argument("-o", "--output", help="final output path (default output/<name>_censored.mp4)")
+    p.add_argument("-o", "--output", help="final output path (default output/<name>_censored.mp4 in the data folder)")
     p.add_argument("--points", help="selection JSON from pick_points.py (SAM 2 targets)")
     p.add_argument("--config", help="JSON file with default option values (see config.example.json); CLI wins")
     g = p.add_argument_group("streaming")
     g.add_argument("--chunk-size", type=int, default=120, help="frames per chunk, 120-240 recommended (default 120)")
     g.add_argument("--analysis-width", type=int, default=1920, help="width of the downscaled frames used for tracking/detection")
     g.add_argument("--max-frames", type=int, help="process only the first N frames (testing)")
-    g.add_argument("--work-dir", default="temp")
+    g.add_argument("--work-dir", default=data_dir("temp"),
+                   help="intermediate chunks and mask caches (default: temp/ in the data folder, see src/paths.py data_root)")
     g.add_argument("--log-dir", default="logs")
     g.add_argument("--resume", action="store_true", help="continue an interrupted run (validates completed chunks first)")
     g.add_argument("--keep-temp", action="store_true", help="keep job directory after success")
@@ -62,6 +63,11 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--det-lost-hold", type=int, default=60,
                    help="a box that was being detected and then is not: flag it for review and, with --fail-closed, keep an "
                         "expanded mosaic on its last place for up to N frames or until it is detected again (0 = off)")
+    g.add_argument("--auto-track", action="store_true",
+                   help="detections start SAM 2 objects and keep them anchored, so a region stays covered (by its outline) while "
+                        "the detector flickers. Needs --sam2-checkpoint; slower. Faces are not tracked")
+    g.add_argument("--auto-track-score", type=float, default=0.4,
+                   help="a detection needs this score to start or re-anchor an auto-tracked object (weaker ones only keep it alive)")
     g.add_argument("--exclusions", help="JSON file with detections marked as 'not a target' (written by the desktop app, "
                                          "src/exclusions.py); they are not mosaicked. Render-only: no new detection run")
     g.add_argument("--face", choices=("off", "full", "below_eyes", "above_eyes"), default="off",
@@ -134,6 +140,8 @@ def main(argv=None) -> int:
         from src.video_io import resolve_encoder
         a.encoder = resolve_encoder("auto")          # resolved before the settings are hashed: the job records the real encoder
         logging.info("encoder: auto -> %s", a.encoder)
+    if not a.output:
+        a.output = data_dir("output", os.path.splitext(os.path.basename(a.input))[0] + "_censored.mp4")
     cfg = Config(
         input=a.input, output=a.output or "", points=a.points, work_dir=a.work_dir, log_dir=a.log_dir,
         chunk_size=a.chunk_size, analysis_width=a.analysis_width, max_frames=a.max_frames,
@@ -145,6 +153,8 @@ def main(argv=None) -> int:
         encoder=a.encoder, crf=a.crf, preset=a.preset, keep_audio=not a.no_audio, deep_verify=a.deep_verify,
         allow_vfr=a.allow_vfr, allow_hdr=a.allow_hdr, allow_points_mismatch=a.allow_points_mismatch, skip_disk_check=a.skip_disk_check, faststart=a.faststart, resume=a.resume,
         extra={"keep_temp": a.keep_temp, "nudenet": not a.no_nudenet, "det_classes": a.det_classes, "face_mode": a.face,
+               # only present when switched on: a job made before the option existed must stay resumable
+               **({"auto_track": True, "auto_track_score": a.auto_track_score} if a.auto_track and not a.no_nudenet else {}),
                "face_model_sig": file_signature(a.face_model) if a.face not in ("off", "full") and os.path.isfile(a.face_model) else "",
                "nudenet_model": a.nudenet_model, "nudenet_res": a.nudenet_res, "nudenet_tiles": a.nudenet_tiles,
                "sam2_ckpt_sig": file_signature(a.sam2_checkpoint) if a.sam2_checkpoint and os.path.isfile(a.sam2_checkpoint) else "",
@@ -179,10 +189,10 @@ def main(argv=None) -> int:
     tracker = detector = None
     emit({"event": "stage", "stage": "loading_models"})
     try:
-        if a.points:
+        if a.points or (a.auto_track and not a.no_nudenet):
             from src.tracking import SAM2Tracker, TrackerError
             if not a.sam2_checkpoint:
-                parser.error("--sam2-checkpoint is required with --points")
+                parser.error("--sam2-checkpoint is required with --points and with --auto-track")
             tracker = SAM2Tracker(a.sam2_checkpoint, a.sam2_config, device=a.device)
             logging.info("SAM 2: %s", tracker.describe())
         if not a.no_nudenet:

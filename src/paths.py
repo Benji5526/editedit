@@ -26,6 +26,30 @@ def app_root() -> str:
     return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
+DATA_ROOT_ENV = "MOZ_DATA_DIR"
+
+
+def data_root() -> str:
+    """Folder that holds the footage and everything made from it: input/, output/, temp/ (intermediate chunks, mask caches) and
+    training/ (frames, runs). By default that is app_root(), as before. It can be moved somewhere else - a faster disk, and out
+    of the project folder, so that tools working in the project folder (coding agents) have no reason to open it:
+        1. environment variable MOZ_DATA_DIR, or
+        2. the first line of <app_root>/config/data_root.txt (a local file, not committed).
+    Logs, models and settings stay under app_root()."""
+    p = os.environ.get(DATA_ROOT_ENV, "").strip()
+    if not p:
+        try:
+            with open(os.path.join(app_root(), "config", "data_root.txt"), encoding="utf-8-sig") as f:
+                p = f.readline().strip()
+        except OSError:
+            p = ""
+    return os.path.abspath(os.path.expandvars(p)) if p else app_root()
+
+
+def data_dir(*parts: str) -> str:
+    return os.path.join(data_root(), *parts)
+
+
 def worker_command() -> List[str]:
     """Command line (without arguments) that starts the processing worker."""
     if is_frozen():

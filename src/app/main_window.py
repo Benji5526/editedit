@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog
                                QTabWidget, QToolButton, QVBoxLayout, QWidget)
 
 from src.corrections import save_correction
+from src.paths import data_dir
 from src.exclusions import exclusion_for, is_excluded, load_exclusions, save_exclusions
 from src.points_io import (OBJECT_STYLES, PointStore, PointsError, load_mask_prompts, load_object_styles, load_points, mask_digest,
                            save_points)
@@ -765,7 +766,7 @@ class MainWindow(QMainWindow):
         """Open the cutting window for a finished video: ``path``, else the last result, else a file the user picks."""
         if not path:
             out = self._result_output()
-            start = out if out and os.path.isfile(out) else os.path.join(PROJECT_ROOT, "output")
+            start = out if out and os.path.isfile(out) else data_dir("output")
             if out and os.path.isfile(out) and self.ask_confirm(f"방금 처리한 결과 영상을 자를까요?\n{out}\n\n'아니요'를 누르면 다른 파일을 고릅니다."):
                 path = out
             else:

@@ -42,3 +42,4 @@ training/data/
 training/runs/
 training/weights/
 temp_*/
+config/data_root.txt

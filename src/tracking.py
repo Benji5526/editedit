@@ -47,6 +47,7 @@ class Init:
     points: Optional[List[Tuple[float, float]]] = None
     labels: Optional[List[int]] = None
     mask: Optional[np.ndarray] = None     # bool (H, W); used when points is None
+    box: Optional[Tuple[float, float, float, float]] = None   # (x1, y1, x2, y2): a detection box as the prompt
     source: str = "points"                # "points" | "carry" | "carry_stale"
 
 
@@ -135,7 +136,11 @@ class SAM2Tracker(Tracker):
                     raise TrackerError(f"SAM 2 loaded {state['num_frames']} frames, expected {n_frames}")
                 # masks first, then clicks, so a refinement click on a later frame builds on the seeded mask
                 for it in sorted(inits, key=lambda i: (i.mask is None, i.local_frame)):
-                    if it.mask is not None and it.points is None:
+                    if it.box is not None:
+                        self.predictor.add_new_points_or_box(
+                            state, frame_idx=it.local_frame, obj_id=it.obj_id, box=np.asarray(it.box, dtype=np.float32),
+                            clear_old_points=True, normalize_coords=True)
+                    elif it.mask is not None and it.points is None:
                         self.predictor.add_new_mask(state, frame_idx=it.local_frame, obj_id=it.obj_id, mask=it.mask)
                     else:
                         self.predictor.add_new_points_or_box(

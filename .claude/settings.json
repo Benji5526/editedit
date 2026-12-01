@@ -1,0 +1,17 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(//c/moz-data/**)",
+      "Read(./input/**)",
+      "Read(./output/**)",
+      "Read(./temp/**)",
+      "Read(./temp_*/**)",
+      "Read(./samples/**)",
+      "Read(./training/data/**)",
+      "Read(./training/runs/**)",
+      "Read(./dist/**/input/**)",
+      "Read(./dist/**/output/**)",
+      "Read(./dist/**/temp/**)"
+    ]
+  }
+}
