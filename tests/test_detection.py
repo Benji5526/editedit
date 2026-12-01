@@ -181,7 +181,8 @@ def test_a_model_trained_here_brings_its_own_labels(tmp_path):
     import json
     import os
     import shutil
-    src = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "training", "runs", "smoke", "smoke", "model.onnx")
+    from src.paths import data_dir
+    src = data_dir("training", "runs", "smoke", "smoke", "model.onnx")          # the data folder may live outside the project (config/data_root.txt)
     if not os.path.isfile(src):
         pytest.skip("no locally trained model (training/train.py smoke run)")
     m = str(tmp_path / "mine.onnx")
