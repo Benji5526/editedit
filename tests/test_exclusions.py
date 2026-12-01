@@ -126,3 +126,20 @@ def test_marking_a_box_in_the_app_writes_the_file_and_is_passed_to_the_job(win, 
     assert a[a.index("--exclusions") + 1] == path
     win.on_click(440, 70, 0)                               # right click takes it back
     assert win.exclusions == [] and json.load(open(path, encoding="utf-8"))["exclusions"] == []
+
+
+def test_excluded_box_is_marked_in_the_overlay(win, tmp_path):
+    win.last_settings = ProcessSettings(output=str(tmp_path / "o.mp4"), log_dir=str(tmp_path / "logs"), work_dir=str(tmp_path / "work"))
+    open_clip(win)
+    win._job_masks = FakeMasks()
+    win._set_checked(win.act_last, True)
+    win.goto(30)
+    win._update_overlay()
+    (box,) = win.view.overlay()["boxes"]
+    assert box[4] == "FAKE" and box[6] is False                        # unknown class names are shown as they are
+    win.exclusions = [{"frame_start": 0, "frame_end": 99, "box": [380, 20, 500, 120]}]
+    win._update_overlay()
+    assert win.view.overlay()["boxes"][0][6] is True and "회색 X" in win.view.overlay()["note"]
+    win.goto(120)                                                     # no detection on this frame
+    win._update_overlay()
+    assert win.view.overlay()["boxes"] == []

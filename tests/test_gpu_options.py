@@ -161,3 +161,17 @@ def test_extra_model_is_passed_on_and_checked(tmp_path):
     assert any(".labels.json" in p for p in validate_settings(st, v, False))
     (tmp_path / "mine.labels.json").write_text('{"labels": ["censor"], "resolution": 640}', encoding="utf-8")
     assert validate_settings(st, v, False) == []
+
+
+def test_detection_margin_and_lost_hold_reach_the_worker(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])  # noqa: F841
+    a = build_args("v.mp4", None, ProcessSettings(output="o.mp4", det_expand=0.6, det_lost_hold=150), "c.flag")
+    assert a[a.index("--det-expand") + 1] == "0.6" and a[a.index("--det-lost-hold") + 1] == "150"
+    from src.app.process_dialog import ProcessDialog
+    d = ProcessDialog(None, str(tmp_path / "v.mp4"), False, 100, defaults=ProcessSettings(det_expand=0.6, det_lost_hold=150))
+    assert d.expand.value() == 60 and d.lost_hold.value() == 150
+    d.expand.setValue(35)
+    d.lost_hold.setValue(0)
+    st = d.settings()
+    assert st.det_expand == 0.35 and st.det_lost_hold == 0 and d.lost_hold.text() == "사용 안 함"

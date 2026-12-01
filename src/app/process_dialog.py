@@ -154,6 +154,16 @@ class ProcessDialog(QDialog):
         self.pad.setToolTip("추적으로 찾은 영역보다 바깥으로 이만큼 더 넓게 가립니다 (원본 영상의 픽셀 기준). "
                             "가장자리가 비치면 늘리세요.")
         form.addRow("가리는 영역 여백", self.pad)
+        self.expand = QSpinBox()
+        self.expand.setRange(0, 200)
+        self.expand.setSingleStep(5)
+        self.expand.setSuffix(" %")
+        self.expand.setValue(int(round(st.det_expand * 100)))
+        self.expand.setToolTip("자동 탐지로 찾은 네모를 사방으로 얼마나 넓혀서 가릴지 정합니다 (네모 크기에 대한 비율). 25 %면 각 방향으로 "
+                               "크기의 4분의 1만큼 넓어집니다. 대상 주변(예: 묻어 있는 것)까지 덮으려면 늘리세요. 늘릴수록 필요 없는 곳도 "
+                               "더 가려집니다. 얼굴의 눈 아래/눈 위 영역에는 적용되지 않습니다(눈이 가려지지 않도록). "
+                               "이 값만 바꾼 경우 다시 처리할 때 탐지를 다시 하지 않습니다.")
+        form.addRow("자동 탐지 영역 여유", self.expand)
         self.shape = combo((("둥글게 (타원)", "ellipse"), ("네모", "box")), st.det_shape)
         self.shape.setToolTip("자동 탐지로 찾은 곳을 가리는 모양입니다. '둥글게'는 탐지된 네모를 조금 넓힌 뒤 그 안에 꽉 차는 타원으로 가립니다. "
                               "얼굴의 눈 아래/눈 위는 눈 쪽 경계만 직선으로 두고 반대쪽을 둥글게 합니다. "
@@ -253,6 +263,17 @@ class ProcessDialog(QDialog):
         form.addRow(self.fc)
         self.fcm = combo((("마지막으로 있던 자리 주변을 넓게", "bbox"), ("화면 전체", "full")), st.fail_closed_mode)
         form.addRow("  확실하지 않을 때 가릴 범위", self.fcm)
+        self.lost_hold = QSpinBox()
+        self.lost_hold.setRange(0, 1800)
+        self.lost_hold.setSingleStep(30)
+        self.lost_hold.setSuffix(" 프레임")
+        self.lost_hold.setSpecialValueText("사용 안 함")
+        self.lost_hold.setValue(int(st.det_lost_hold))
+        self.lost_hold.setToolTip("자동 탐지로 잡히던 곳이 갑자기 안 잡힐 때, 마지막으로 있던 자리를 이 프레임 수만큼 계속 가리고 검수 목록에 "
+                                  "표시합니다. 다시 잡히면 바로 멈춥니다. 60fps 영상에서 60이면 1초입니다. 길게 하면 탐지가 오래 끊겨도 "
+                                  "가려지지만, 대상이 실제로 사라진 뒤에도 그만큼 모자이크가 남습니다. 계속 가리는 것은 안전 모드가 켜져 "
+                                  "있을 때만이고, 꺼져 있으면 검수 표시만 합니다.")
+        form.addRow("  탐지가 끊겼을 때 계속 가리는 길이", self.lost_hold)
 
         section("처리 방식")
         self.chunk = QSpinBox()
@@ -382,7 +403,8 @@ class ProcessDialog(QDialog):
             analysis_width=int(self.aw.currentData()), use_nudenet=self.nude.isChecked(), detect_every=self.every.value(),
             det_threshold=round(self.thr.value(), 3), nudenet_tiles=self.tiles.value(), nudenet_model=self.nmodel.text().strip(), extra_model=self.xmodel.text().strip(),
             nudenet_res=int(self.nres.currentData()) if self.nmodel.text().strip() else 320, nudenet_device=self.ndev.currentData(),
-            auto_track=self.auto_track.isChecked(), det_male=self.det_male.isChecked(), det_female=self.det_female.isChecked(), face_mode=self.face.currentData(),
+            auto_track=self.auto_track.isChecked(), det_expand=self.expand.value() / 100.0,
+            det_lost_hold=self.lost_hold.value(), det_male=self.det_male.isChecked(), det_female=self.det_female.isChecked(), face_mode=self.face.currentData(),
             fail_closed=self.fc.isChecked(), fail_closed_mode=self.fcm.currentData(),
             block=self.block.value(), block_auto=self.block_auto.isChecked(), mosaic_style=self.style.currentData(), det_shape=self.shape.currentData(), mask_pad_px=float(self.pad.value()), keep_audio=self.audio.isChecked(),
             max_frames=self.test_n.value() or None, resume=self.resume.isChecked(), encoder=self.enc.currentData(),

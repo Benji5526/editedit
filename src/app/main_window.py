@@ -38,7 +38,7 @@ from .job_runner import PROJECT_ROOT, JobRunner, ProcessSettings, build_args, jo
 from .jobs_dialog import JobsDialog
 from .mask_preview import MaskPreview, preview_args
 from .process_dialog import ProcessDialog, find_default_checkpoint, load_last_settings, validate_settings
-from .ko_text import style_text
+from .ko_text import class_text, style_text
 from .process_panel import STATUS_TEXT, ProcessPanel
 from .review_panel import FlagSlider, ReviewPanel
 from .timeline import RunSummaryLoader, ThumbnailLoader, TimelineView
@@ -1319,12 +1319,15 @@ class MainWindow(QMainWindow):
             if fr is None:
                 self.view.set_overlay({"note": "지난 실행에 이 프레임의 마스크가 없습니다." + tail})
             else:
-                note = f"지난 실행 ({self._job_masks.created}): 여백 적용 전 마스크, 탐지 상자, 안전 모드 영역(빨강)." + tail
+                note = f"지난 실행 ({self._job_masks.created}): 여백 적용 전 마스크, 탐지 상자(하늘색, 회색 X = 제외됨), 안전 모드 영역(빨강)." + tail
                 if self.act_exclude.isChecked() or self.exclusions:
                     k = sum(1 for b in self._det_boxes_full(f) or [] if is_excluded(self.exclusions, f, b[:4], b[4]))
                     note = (("[대상 아님 표시] 잘못 잡힌 상자를 왼쪽 클릭 = 제외, 오른쪽 클릭 = 제외 취소.  " if self.act_exclude.isChecked() else "")
                             + f"이 프레임에서 제외된 상자 {k}개 (이 영상 전체 제외 표시 {len(self.exclusions)}건).  ") + note
-                self.view.set_overlay(self._make_overlay(fr["shape"], fr["masks"], fr["boxes"], fr["fc_regions"], fr["fc_full"], note))
+                kx, ky = self.info.width / fr["shape"][1], self.info.height / fr["shape"][0]
+                boxes = [(b[0], b[1], b[2], b[3], class_text(b[4]), b[5],
+                          is_excluded(self.exclusions, f, (b[0] * kx, b[1] * ky, b[2] * kx, b[3] * ky), b[4])) for b in fr["boxes"]]
+                self.view.set_overlay(self._make_overlay(fr["shape"], fr["masks"], boxes, fr["fc_regions"], fr["fc_full"], note))
             return
         if self.preview.is_on():
             self.view.set_overlay({"note": "마스크 미리보기 켜짐: 이 프레임에서 대상을 클릭하면 SAM 2가 잡는 영역이 보입니다."})

@@ -57,6 +57,8 @@ class ProcessSettings:
     det_male: bool = True       # what the detector looks for: exposed male / female genitalia, faces
     det_female: bool = True
     face_mode: str = "off"      # off | full (whole face) | below_eyes | above_eyes
+    det_expand: float = 0.25    # growth of a detected box per side, as a share of its size (render-only)
+    det_lost_hold: int = 60     # frames a detection that dropped out stays covered / is watched (0 = off)
     auto_track: bool = False    # detections start SAM 2 objects (needs the SAM 2 model file; slower, fewer gaps)
     det_shape: str = "ellipse"  # outline of the mosaic on detected regions: box | ellipse
     exclusions: str = ""        # file with detections marked "not a target" (set by the main window per video, not remembered)
@@ -100,6 +102,7 @@ def build_args(video: str, points_path: Optional[str], st: ProcessSettings, canc
     else:
         a += ["--nudenet-tiles", str(st.nudenet_tiles), "--nudenet-device", st.nudenet_device]
         a += ["--det-classes", *classes]
+        a += ["--det-expand", str(st.det_expand), "--det-lost-hold", str(st.det_lost_hold)]
         if st.auto_track:
             a += ["--auto-track"] + ([] if points_path else ["--sam2-checkpoint", st.sam2_checkpoint])
         if st.exclusions and os.path.isfile(st.exclusions):

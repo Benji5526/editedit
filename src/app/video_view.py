@@ -102,7 +102,7 @@ class VideoView(QWidget):
 
     def set_overlay(self, overlay: Optional[dict]):
         """Masks and boxes to draw over the frame, or None. Keys (all optional): size (w, h) of the coordinate space of boxes and
-        regions, masks [QImage], boxes [(x1, y1, x2, y2, text, filled)], regions [(x1, y1, x2, y2)], full (bool), note (str)."""
+        regions, masks [QImage], boxes [(x1, y1, x2, y2, text, filled[, excluded])], regions [(x1, y1, x2, y2)], full (bool), note (str)."""
         self._overlay = overlay
         self.update()
 
@@ -172,8 +172,15 @@ class VideoView(QWidget):
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.setFont(QFont("Malgun Gothic", 8))
                 for b in ov.get("boxes") or []:
-                    p.setPen(QPen(QColor("#3cffff"), 2, Qt.PenStyle.DashLine if b[5] else Qt.PenStyle.SolidLine))
                     r = rect(b)
+                    if len(b) > 6 and b[6]:                # marked "not a target": grey, crossed out - it is not mosaicked
+                        p.setPen(QPen(QColor("#9aa0a6"), 2, Qt.PenStyle.DashDotLine))
+                        p.drawRect(r)
+                        p.drawLine(r.topLeft(), r.bottomRight())
+                        p.drawLine(r.topRight(), r.bottomLeft())
+                        p.drawText(QPointF(r.left() + 2, r.top() - 3), f"{b[4]} (제외됨)")
+                        continue
+                    p.setPen(QPen(QColor("#3cffff"), 2, Qt.PenStyle.DashLine if b[5] else Qt.PenStyle.SolidLine))
                     p.drawRect(r)
                     p.drawText(QPointF(r.left() + 2, r.top() - 3), str(b[4]))
                 p.setPen(QPen(QColor("#ff5050"), 2, Qt.PenStyle.DotLine))

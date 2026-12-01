@@ -46,6 +46,10 @@ ACTION_TEXT = {
 }
 
 
+def class_text(value) -> str:
+    return CLASS_TEXT.get(value, str(value))
+
+
 def style_text(value) -> str:
     return STYLE_TEXT.get(value, str(value))
 
