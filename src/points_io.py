@@ -21,6 +21,7 @@ VERSION = 1            # clicks only
 VERSION_STYLES = 2     # clicks + per-object mosaic settings ("object_styles"); written only when an object has its own settings
 VERSION_MASKS = 3      # ... + hand-drawn masks ("mask_prompts"); written only when there is at least one
 SUPPORTED_VERSIONS = (VERSION, VERSION_STYLES, VERSION_MASKS)
+OBJECT_REGIONS = ("face_below_eyes", "face_above_eyes")   # part of a tracked face to cover (src/face_region.py); unset = all of it
 OBJECT_STYLES = ("pixelate", "blur", "solid")          # same names as src.mosaic.STYLES (kept here so this module stays light)
 
 # obj_id -> {"style": str, "block": int, "pad_px": float}; every key is optional, a missing key means "use the job's setting"
@@ -91,7 +92,7 @@ def normalize_styles(styles) -> ObjectStyles:
         if not isinstance(st, dict):
             raise PointsError(f"object {oid}: mosaic settings must be an object, not {type(st).__name__}")
         clean = {}
-        unknown = set(st) - {"style", "block", "pad_px"}
+        unknown = set(st) - {"style", "block", "pad_px", "region"}
         if unknown:
             raise PointsError(f"object {oid}: unknown mosaic setting(s) {sorted(unknown)}")
         if st.get("style") is not None:
@@ -108,6 +109,10 @@ def normalize_styles(styles) -> ObjectStyles:
             if not (0 <= pad <= 500):
                 raise PointsError(f"object {oid}: mask padding {pad} is outside 0-500")
             clean["pad_px"] = pad
+        if st.get("region") is not None:
+            if st["region"] not in OBJECT_REGIONS:
+                raise PointsError(f"object {oid}: unknown region {st['region']!r}; choose one of {OBJECT_REGIONS}")
+            clean["region"] = st["region"]
         if clean:
             out[int(oid)] = clean
     return out

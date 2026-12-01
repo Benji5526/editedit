@@ -172,6 +172,15 @@ def main(argv=None) -> int:
             cfg.extra["det_exclusions"] = load_exclusions(a.exclusions)
         except (OSError, ValueError, KeyError) as e:
             parser.error(f"cannot read --exclusions {a.exclusions}: {e}")
+    face_regions = False
+    if a.points:
+        try:
+            from src.points_io import load_object_styles
+            face_regions = any(st.get("region") for st in load_object_styles(a.points).values())
+        except Exception:  # noqa: BLE001  (a bad points file is reported by the pipeline)
+            face_regions = False
+    if face_regions:      # only present when used: the eye positions are collected during analysis
+        cfg.extra["face_marks"] = file_signature(a.face_model) if os.path.isfile(a.face_model) else "missing"
     emit_lock = threading.Lock()
 
     def emit(ev: dict):
@@ -234,7 +243,16 @@ def main(argv=None) -> int:
         emit({"event": "finished", "exit_code": 1, "status": "failed", "reason": f"model setup failed: {e}"})
         return 1
     emit({"event": "stage", "stage": "processing"})
-    rc = Pipeline(cfg, tracker, detector, progress=emit, cancel_check=cancel_check).run()
+    landmarks = None
+    if face_regions:
+        if os.path.isfile(a.face_model):
+            from src.detection import FaceLandmarks
+            landmarks = FaceLandmarks(a.face_model)
+            logging.info("face parts of tracked objects: eye line from the landmark model")
+        else:
+            logging.warning("face landmark model not found (%s): objects set to a part of a face are covered as a whole", a.face_model)
+            emit({"event": "warning", "text": "face landmark model is missing: face-part objects are covered as a whole"})
+    rc = Pipeline(cfg, tracker, detector, progress=emit, cancel_check=cancel_check, landmarks=landmarks).run()
     stem = os.path.splitext(os.path.basename(a.input))[0]
     status = {}
     try:

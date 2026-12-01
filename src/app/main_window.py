@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog
 from src.corrections import save_correction
 from src.paths import data_dir
 from src.exclusions import exclusion_for, is_excluded, load_exclusions, save_exclusions
-from src.points_io import (OBJECT_STYLES, PointStore, PointsError, load_mask_prompts, load_object_styles, load_points, mask_digest,
+from src.points_io import (OBJECT_REGIONS, OBJECT_STYLES, PointStore, PointsError, load_mask_prompts, load_object_styles, load_points, mask_digest,
                            save_points)
 from src.review import ReviewError
 from src.review_data import ReviewData, load_review_data
@@ -38,7 +38,7 @@ from .job_runner import PROJECT_ROOT, JobRunner, ProcessSettings, build_args, jo
 from .jobs_dialog import JobsDialog
 from .mask_preview import MaskPreview, preview_args
 from .process_dialog import ProcessDialog, find_default_checkpoint, load_last_settings, validate_settings
-from .ko_text import class_text, style_text
+from .ko_text import class_text, region_text, style_text
 from .process_panel import STATUS_TEXT, ProcessPanel
 from .review_panel import FlagSlider, ReviewPanel
 from .timeline import RunSummaryLoader, ThumbnailLoader, TimelineView
@@ -366,9 +366,19 @@ class MainWindow(QMainWindow):
         self.obj_pad.setToolTip("이 대상의 영역보다 바깥으로 얼마나 더 넓게 가릴지 정합니다 (원본 영상의 픽셀 기준). "
                                 "-1로 두면 '처리 시작' 창에서 정한 여백을 씁니다.")
         form.addRow("가리는 영역 여백", self.obj_pad)
+        self.obj_region = QComboBox()
+        self.obj_region.addItem("전체 (추적한 윤곽 그대로)", None)
+        for name in OBJECT_REGIONS:
+            self.obj_region.addItem(region_text(name), name)
+        self.obj_region.setToolTip("이 대상이 사람의 얼굴일 때, 얼굴 윤곽 안에서 가릴 부분을 정합니다. '눈 아래만'은 코·볼·입·턱을 가리고 "
+                                   "눈과 이마는 보이게 둡니다. 그 사람의 얼굴을 클릭해서 대상으로 만든 뒤 여기서 고르면, 영상 내내 그 사람에게만 "
+                                   "적용됩니다. 눈 위치는 얼굴 모델로 찾고 고개 기울기를 따라 자릅니다. 눈을 못 찾은 프레임(옆얼굴 등)은 "
+                                   "얼굴 전체를 가리고 검수 목록에 표시합니다. 이 설정을 처음 켜면 그 영상은 처음부터 다시 분석합니다.")
+        form.addRow("가릴 부분", self.obj_region)
         self.obj_style.currentIndexChanged.connect(self._style_edited)
         self.obj_block.valueChanged.connect(self._style_edited)
         self.obj_pad.valueChanged.connect(self._style_edited)
+        self.obj_region.currentIndexChanged.connect(self._style_edited)
         pv.addWidget(self.style_box)
         note = QLabel("자동 탐지로 찾은 영역과 안전 모드로 가리는 영역은 항상 '처리 시작' 창의 설정을 따릅니다. 영역이 겹치면 더 강하게 가리는 쪽이 적용됩니다.")
         note.setObjectName("hint")
@@ -1623,12 +1633,13 @@ class MainWindow(QMainWindow):
     def _load_style_widgets(self):
         """Show the mosaic settings of the current object without triggering an edit."""
         st = self.store.styles.get(self.store.current, {})
-        for w in (self.obj_style, self.obj_block, self.obj_pad):
+        for w in (self.obj_style, self.obj_block, self.obj_pad, self.obj_region):
             w.blockSignals(True)
+        self.obj_region.setCurrentIndex(max(0, self.obj_region.findData(st.get("region"))))
         self.obj_style.setCurrentIndex(max(0, self.obj_style.findData(st.get("style"))))
         self.obj_block.setValue(int(st.get("block", 0)))
         self.obj_pad.setValue(int(round(st["pad_px"])) if "pad_px" in st else -1)
-        for w in (self.obj_style, self.obj_block, self.obj_pad):
+        for w in (self.obj_style, self.obj_block, self.obj_pad, self.obj_region):
             w.blockSignals(False)
 
     def _style_edited(self, *_):
@@ -1642,6 +1653,7 @@ class MainWindow(QMainWindow):
         changed = self.store.set_style(oid, "style", self.obj_style.currentData())
         changed |= self.store.set_style(oid, "block", self.obj_block.value() or None)
         changed |= self.store.set_style(oid, "pad_px", float(self.obj_pad.value()) if self.obj_pad.value() >= 0 else None)
+        changed |= self.store.set_style(oid, "region", self.obj_region.currentData())
         if changed:
             self._points_changed()
 
@@ -1660,7 +1672,8 @@ class MainWindow(QMainWindow):
             st = self.store.styles.get(oid)
             if st:
                 text += "  [" + ", ".join(([style_text(st["style"])] if "style" in st else []) + ([f"셀 {st['block']} px"] if "block" in st else [])
-                                          + ([f"여백 {st['pad_px']:g}"] if "pad_px" in st else [])) + "]"
+                                          + ([f"여백 {st['pad_px']:g}"] if "pad_px" in st else [])
+                                          + ([region_text(st["region"])] if "region" in st else [])) + "]"
             it = QListWidgetItem(text)
             it.setData(Qt.ItemDataRole.UserRole, oid)
             pm = QPixmap(14, 14)

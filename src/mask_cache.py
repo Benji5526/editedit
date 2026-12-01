@@ -45,7 +45,8 @@ def save_chunk_cache(job_dir: str, rj, shape: Tuple[int, int]) -> None:
     meta = {"version": CACHE_VERSION, "chunk": rj.ci, "start": rj.s, "end": rj.e, "shape": [int(shape[0]), int(shape[1])],
             "obj_ids": [int(o) for o in rj.packed], "filled": [[asdict(d) for d in ds] for ds in rj.filled],
             "fc_regions": [[[int(v) for v in r] for r in rs] for rs in rj.fc_regions], "fc_full": [bool(v) for v in rj.fc_full],
-            "fc_reason": list(rj.fc_reason), "events": rj.a_events, "detections": rj.chunk_dets}
+            "fc_reason": list(rj.fc_reason), "events": rj.a_events, "detections": rj.chunk_dets,
+            **({"faces": rj.faces} if getattr(rj, "faces", None) else {})}
     arrays["meta"] = np.array(json.dumps(meta, default=_json_default))
     path = cache_path(job_dir, rj.ci)
     tmp = path + ".tmp"

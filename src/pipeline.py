@@ -33,6 +33,7 @@ from .system_guard import disk_check, keep_awake
 from .detection import Det, fill_detections, EXACT_CLASSES, FACE_CLASSES, round_face_part
 from .detection import iou as det_iou
 from .exclusions import apply_to_chunk, is_excluded
+from .face_region import FaceCutter
 from .coverage import chunk_coverage, summarize
 from .mosaic import merge_overlapping
 from .mosaic import (STYLES, apply_layers, apply_mosaic, boxes_to_mask, dilate_mask, expand_box, mask_bbox,
@@ -83,6 +84,7 @@ class RenderJob:
     last_md5: str
     timing: dict
     a_events: list = field(default_factory=list)   # review events of the analysis stage only (what the mask cache stores)
+    faces: list = field(default_factory=list)     # per frame: face landmarks (FaceLandmarks.detect), when an object needs them
 
 
 @dataclass
@@ -301,9 +303,10 @@ def _mem_snapshot() -> dict:
 
 
 class Pipeline:
-    def __init__(self, cfg: Config, tracker: Optional[Tracker], detector=None, progress=None, cancel_check=None):
-        """progress(dict) receives machine-readable progress events; cancel_check() -> bool is polled at safe points."""
-        self.cfg, self.tracker, self.detector = cfg, tracker, detector
+    def __init__(self, cfg: Config, tracker: Optional[Tracker], detector=None, progress=None, cancel_check=None, landmarks=None):
+        """progress(dict) receives machine-readable progress events; cancel_check() -> bool is polled at safe points.
+        landmarks: face landmark finder (detection.FaceLandmarks) for objects that cover only a part of a face."""
+        self.cfg, self.tracker, self.detector, self.landmarks = cfg, tracker, detector, landmarks
         self.stem = os.path.splitext(os.path.basename(cfg.input))[0]
         self.progress, self.cancel_check = progress, cancel_check
         self._ci = self._nchunks = self._done_frames = 0
@@ -456,6 +459,10 @@ class Pipeline:
         self.obj_styles: ObjectStyles = {k: v for k, v in (load_object_styles(cfg.points) if cfg.points else {}).items() if k in prompts}
         if self.obj_styles:
             log.info("per-object mosaic settings: %s", self.obj_styles)
+        self.obj_regions = {oid: st["region"] for oid, st in self.obj_styles.items() if st.get("region")}
+        if self.obj_regions and self.landmarks is None:
+            log.warning("objects %s cover only a part of a face, but there is no face landmark model: the whole object is covered "
+                        "instead", sorted(self.obj_regions))
 
         cs = cfg.chunk_size
         chunks = [(s, min(s + cs, total)) for s in range(0, total, cs)]
@@ -692,7 +699,7 @@ class Pipeline:
                          fc_reason=meta["fc_reason"], filled=[[Det(**d) for d in ds] for ds in meta["filled"]], snapshot=None,
                          chunk_dets=meta["detections"], last_md5=entry["last_frame_md5"],
                          timing={"analysis_s": 0.0, "detect_s": 0.0, "track_s": 0.0, "qc_s": 0.0, "from_mask_cache": True},
-                         a_events=meta["events"])
+                         a_events=meta["events"], faces=meta.get("faces", []))
 
     def _save_state(self, ci: int, chunk_events: List[dict], snapshot: Optional[dict], chunk_dets: List[dict],
                     coverage: Optional[dict] = None):
@@ -769,6 +776,7 @@ class Pipeline:
             else:
                 raise JobFailed(f"ring buffer is missing analysis frame {g} needed to re-run a lost object")
         raw_dets: List[Optional[List[Det]]] = [None] * n
+        faces: List[list] = [[] for _ in range(n)] if (self.obj_regions and self.landmarks is not None) else []
         det_failed = [False] * n
         last = None
         use_ring = self.tracker is not None and cfg.stale_prefix_frames > 0
@@ -796,6 +804,12 @@ class Pipeline:
                     det_failed[i] = True
                     qlog.add(s + i, DET_ERROR, "error", None, f"{type(ex).__name__}: {ex}",
                              action="fail_closed_full_frame" if cfg.fail_closed else "none")
+            if faces:
+                try:
+                    faces[i] = [[float(v) for v in m[:4]] + [list(map(float, m[4])), list(map(float, m[5])), float(m[6]), list(map(float, m[7]))]
+                                for m in self.landmarks.detect(fa)]
+                except Exception as ex:  # noqa: BLE001  (no landmarks on this frame: the object is covered as a whole)
+                    log.warning("face landmarks failed on frame %d: %s", s + i, ex)
             last = fa
         self.prev_last_analysis = last
         for name in os.listdir(self.ring):      # keep only the last stale_prefix_frames+1 frames
@@ -916,7 +930,7 @@ class Pipeline:
 
         tm3 = time.perf_counter()
         rj = RenderJob(ci=ci, s=s, e=e, n=n, qlog=qlog, packed=packed, fc_regions=fc_regions, fc_full=fc_full, fc_reason=fc_reason,
-                       filled=filled, snapshot=self._snapshot_state(), chunk_dets=self._chunk_dets,
+                       filled=filled, snapshot=self._snapshot_state(), chunk_dets=self._chunk_dets, faces=faces,
                        last_md5=hashlib.md5(self.prev_last_analysis.tobytes()).hexdigest(),
                        timing={"analysis_s": round(tm1 - tm0 - t_det, 2), "detect_s": round(t_det, 2), "track_s": round(tm2 - tm1, 2),
                                "qc_s": round(tm3 - tm2, 2)},
@@ -1001,6 +1015,7 @@ class Pipeline:
                      int(round(st.get("pad_px", cfg.mask_pad_px) * self.sx)))
                for oid, st in self.obj_styles.items()}
         fc_run: Dict[str, int] = {}
+        cutters = {oid: FaceCutter(region) for oid, region in self.obj_regions.items() if oid in packed}
         packed, filled, fc_regions = self._apply_exclusions(s, packed, filled, fc_regions, fc_reason)
         coverage = chunk_coverage(s, n, packed, filled, fc_regions, fc_full, shape)
         try:
@@ -1017,6 +1032,21 @@ class Pipeline:
                 else:
                     m_an = np.zeros(shape, dtype=bool)
                     for oid in packed:
+                        if oid in cutters and any(p is not None for p in packed[oid]):
+                            # part of a face: this object's outline, cut at its own eye line (never merged before the cut)
+                            lo, hi = max(0, i - cfg.temporal_radius), min(n, i + cfg.temporal_radius + 1)
+                            m_face = np.zeros(shape, dtype=bool)
+                            for j in range(lo, hi):
+                                if packed[oid][j] is not None:
+                                    m_face |= unpack_mask(packed[oid][j], shape)
+                            key, pad_o = own.get(oid, (default_key, pad_an))
+                            m_face, how = cutters[oid].cut(dilate_mask(m_face, pad_o), rj.faces[i] if rj.faces else None)
+                            if how == "whole":
+                                qlog.add(s + i, qc.FACE_NO_LANDMARKS, "info", oid,
+                                         "no eyes found for this face on this frame: the whole tracked region is covered",
+                                         action="whole_object_mosaic")
+                            layers[key] = m_face if key not in layers else (layers[key] | m_face)
+                            continue
                         if any(p is not None for p in packed[oid]):
                             lo, hi = max(0, i - cfg.temporal_radius), min(n, i + cfg.temporal_radius + 1)
                             m_obj = m_an if oid not in own else np.zeros(shape, dtype=bool)
